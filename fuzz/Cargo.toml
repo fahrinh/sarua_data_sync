@@ -1,0 +1,36 @@
+[package]
+name = "sarua_data_sync_fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+ciborium = "0.2"
+libfuzzer-sys = "0.4"
+sarua_data_sync = { path = ".." }
+
+[[bin]]
+name = "decode_object"
+path = "fuzz_targets/decode_object.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "parse_manifest"
+path = "fuzz_targets/parse_manifest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "path_validation"
+path = "fuzz_targets/path_validation.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

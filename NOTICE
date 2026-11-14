@@ -1,0 +1,17 @@
+sarua_data_sync
+Copyright (c) 2026-present, the sarua_data_sync contributors
+
+This project is a clean-slate Rust reimplementation of the generic data
+snapshot and sync engine from DejaVu:
+
+    DejaVu - Data snapshot and sync
+    Copyright (c) 2022-present, b3log.org
+    https://github.com/siyuan-note/dejavu
+    Licensed under the GNU Affero General Public License, version 3.
+
+The Rust implementation does not include DejaVu/SiYuan wire-format
+compatibility, the proprietary SiYuan cloud backend, or SiYuan-specific
+document, notebook, petal, or asset-path logic.
+
+Third-party Rust dependencies retain their own licenses. Run `cargo deny check`
+for the resolved dependency license inventory.
