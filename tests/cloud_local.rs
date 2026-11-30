@@ -3,7 +3,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use sarua_data_sync::cloud::CloudStore;
 use sarua_data_sync::cloud::local::LocalCloud;
-use sarua_data_sync::cloud::{GetResult, PutCondition};
+use sarua_data_sync::cloud::{GetResult, PutCondition, PutResult};
 
 #[tokio::test]
 async fn local_cloud_crud_and_conditional_writes() {
@@ -89,6 +89,51 @@ async fn local_cloud_crud_and_conditional_writes() {
 
     cloud.delete_repo("demo").await.unwrap();
     assert!(cloud.list_repos().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn local_cloud_conditional_writes_serialize_concurrent_writers() {
+    let directory = tempfile::tempdir().unwrap();
+    let cloud = Arc::new(LocalCloud::new(directory.path().join("cloud")).unwrap());
+    cloud.create_repo("shared").await.unwrap();
+    let first = {
+        let cloud = Arc::clone(&cloud);
+        tokio::spawn(async move {
+            cloud
+                .put(
+                    "shared",
+                    "refs/latest",
+                    Bytes::from_static(
+                        b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    ),
+                    PutCondition::IfAbsent,
+                )
+                .await
+        })
+    };
+    let second = {
+        let cloud = Arc::clone(&cloud);
+        tokio::spawn(async move {
+            cloud
+                .put(
+                    "shared",
+                    "refs/latest",
+                    Bytes::from_static(
+                        b"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                    ),
+                    PutCondition::IfAbsent,
+                )
+                .await
+        })
+    };
+    let first = first.await.unwrap().unwrap();
+    let second = second.await.unwrap().unwrap();
+    let written = usize::from(matches!(first, PutResult::Written { .. }))
+        + usize::from(matches!(second, PutResult::Written { .. }));
+    let not_modified = usize::from(matches!(first, PutResult::NotModified))
+        + usize::from(matches!(second, PutResult::NotModified));
+    assert_eq!(written, 1);
+    assert_eq!(not_modified, 1);
 }
 
 #[tokio::test]

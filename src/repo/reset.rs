@@ -19,6 +19,8 @@ impl RepoInner {
         self.layout.ensure_format()?;
         self.layout.ensure_directories()?;
         self.store.clear_caches();
+        self.replace_asset_runtime(None);
+        self.set_object_source_inner(None);
         Ok(())
     }
 

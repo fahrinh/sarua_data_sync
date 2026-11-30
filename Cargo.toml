@@ -8,19 +8,46 @@ description = "Clean-slate, content-addressed data snapshot and sync library for
 keywords = ["sync", "snapshot", "deduplication", "backup"]
 categories = ["filesystem", "database"]
 
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
 [features]
 default = ["local"]
 local = []
-s3 = []
-webdav = []
-lan = []
-cli = ["dep:clap"]
+s3 = ["dep:reqwest", "dep:quick-xml", "dep:url"]
+webdav = ["dep:reqwest", "dep:quick-xml", "dep:url"]
+lan = [
+    "dep:axum",
+    "dep:axum-server",
+    "dep:tokio-rustls",
+    "dep:rustls",
+    "dep:rcgen",
+    "dep:mdns-sd",
+    "dep:hkdf",
+    "dep:base64",
+    "dep:reqwest",
+    "dep:url",
+]
+cli = ["dep:clap", "dep:serde_json"]
 full = ["s3", "webdav", "lan"]
 
 [[bin]]
 name = "sarua-sync"
 path = "src/bin/sarua-sync.rs"
 required-features = ["cli"]
+
+[[bench]]
+name = "index"
+harness = false
+
+[[bench]]
+name = "sync_plan"
+harness = false
+
+[[bench]]
+name = "checkout"
+harness = false
 
 [dependencies]
 aes-gcm = "0.10"
@@ -33,7 +60,7 @@ fs4 = "0.13"
 getrandom = "0.3"
 hex = "0.4"
 hmac = "0.12"
-ignore = "0.4"
+ignore = "=0.4.23"
 lru = "0.12"
 parking_lot = "0.12"
 serde = { version = "1", features = ["derive"] }
@@ -42,15 +69,29 @@ sha2 = "0.10"
 tempfile = "3"
 thiserror = "2"
 time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
-tokio = { version = "1", features = ["fs", "macros", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 zeroize = { version = "1", features = ["derive"] }
 zstd = "0.13"
 
-clap = { version = "4", features = ["derive"], optional = true }
+clap = { version = "4", features = ["derive", "env"], optional = true }
+serde_json = { version = "1", optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots"], optional = true }
+quick-xml = { version = "0.38", optional = true }
+url = { version = "2", optional = true }
+axum = { version = "0.8", optional = true }
+axum-server = { version = "0.7", default-features = false, features = ["tls-rustls-no-provider"], optional = true }
+tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "ring", "tls12"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["logging", "ring", "std", "tls12"], optional = true }
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "ring"], optional = true }
+mdns-sd = { version = "0.21", optional = true }
+hkdf = { version = "0.12", optional = true }
+base64 = { version = "0.22", optional = true }
 
 [dev-dependencies]
+axum = "0.8"
+base64 = "0.22"
 proptest = "1"
-serde_json = "1"
+tower = "0.5"
 
 [lints.rust]
 unsafe_code = "forbid"

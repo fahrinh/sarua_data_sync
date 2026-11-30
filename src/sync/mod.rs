@@ -1,22 +1,26 @@
 //! Two-way and one-way synchronization over a cloud repository.
 
 pub mod cloud_lock;
+pub mod cloud_ops;
 pub mod cloud_repo;
+pub mod source;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::sync::Arc;
 
+use crate::assets::state::{AssetRuntime, AssetStateV1};
 use crate::error::{Error, Result};
 use crate::events::TrafficStats;
 use crate::fsutil::{RelPath, atomic_write};
 use crate::hash::ObjectId;
 use crate::model::{
-    ConflictDetail, ConflictSide, ConflictType, FileManifest, SnapshotIndex, classify_file_delta,
+    ConflictDetail, ConflictSide, ConflictType, FileManifest, SnapshotIndex, SyncPreview,
+    classify_file_delta,
 };
 use crate::repo::IndexOptions;
 use crate::repo::file_state::{FileStamp, FileState, save_file_state};
-use crate::repo::open::RepoInner;
+use crate::repo::open::{RepoInner, block_on};
 use crate::store::codec::ObjectKind;
 
 use self::cloud_repo::{CloudRepo, REF_LATEST};
@@ -139,9 +143,53 @@ impl crate::repo::Repository {
         })
         .await
     }
+
+    /// Computes a side-effect-free sync preview.
+    pub async fn preview_sync(&self) -> Result<crate::model::SyncPreview> {
+        self.run(RepoInner::preview_sync_sync).await
+    }
 }
 
 impl RepoInner {
+    pub(crate) fn preview_sync_sync(&self) -> Result<SyncPreview> {
+        let cloud = self.require_cloud()?;
+        let local = self.latest_sync()?;
+        let cloud_latest = block_on(cloud.latest())?;
+        let local_files = match &local {
+            Some(index) => self.get_files_sync(&index.files)?,
+            None => Vec::new(),
+        };
+        let cloud_files = match &cloud_latest {
+            Some(index) => self.get_files_sync(&index.files)?,
+            None => Vec::new(),
+        };
+        let base_files = match self.latest_baseline_sync()? {
+            Some(base) => self.get_files_sync(&base.files)?,
+            None => Vec::new(),
+        };
+        let plan = merge_files(&base_files, &local_files, &cloud_files);
+        let cloud_by_path: BTreeMap<RelPath, &FileManifest> = cloud_files
+            .iter()
+            .map(|file| (file.path.clone(), file.as_ref()))
+            .collect();
+        let upload_files = plan
+            .files
+            .iter()
+            .filter(|file| {
+                !cloud_by_path.get(&file.path).is_some_and(|cloud_file| {
+                    cloud_file.content_eq(file) && cloud_file.updated_ms == file.updated_ms
+                })
+            })
+            .count();
+        Ok(SyncPreview {
+            local_id: local.as_ref().map(|index| index.id),
+            local_files: local_files.len(),
+            upload_files,
+            overwrite_files: plan.local_upserts.len(),
+            remove_files: plan.local_removes.len(),
+        })
+    }
+
     pub(crate) fn sync_sync(&self, options: &SyncOptions) -> Result<SyncOutcome> {
         let _guard = self.lock_exclusive()?;
         let cloud = self.cloud.clone().ok_or_else(|| {
@@ -151,6 +199,16 @@ impl RepoInner {
 
         let local = self.latest_sync()?;
         let local_id = local.as_ref().map(|index| index.id);
+        let asset = self.load_sync_asset_state()?;
+        let deferred: BTreeSet<RelPath> = asset
+            .as_ref()
+            .map(|(_, state)| state.deferred.keys().cloned().collect())
+            .unwrap_or_default();
+        let mut sync_assets = SyncAssetState {
+            deferred,
+            asset,
+            dirty: false,
+        };
         let lock = block_on(cloud.acquire_lock(&self.device.id, 65_000, self.now_ms()))?;
 
         let operation = (|| {
@@ -167,9 +225,14 @@ impl RepoInner {
                     };
                     self.sync_upload_locked(&cloud, &local, options, cloud_id)
                 }
-                SyncMode::TwoWay | SyncMode::DownloadOnly => {
-                    self.sync_locked(&cloud, local, cloud_latest, options, cloud_id)
-                }
+                SyncMode::TwoWay | SyncMode::DownloadOnly => self.sync_locked(
+                    &cloud,
+                    local,
+                    cloud_latest,
+                    options,
+                    cloud_id,
+                    &mut sync_assets,
+                ),
             }
         })();
 
@@ -186,6 +249,17 @@ impl RepoInner {
         }
     }
 
+    pub(crate) fn load_sync_asset_state(&self) -> Result<Option<(AssetRuntime, AssetStateV1)>> {
+        let Some(runtime) = self.asset_runtime() else {
+            return Ok(None);
+        };
+        let state = self.load_asset_state(&runtime)?;
+        if state.pending.is_some() {
+            return Err(Error::AssetApplyPending);
+        }
+        Ok(Some((runtime, state)))
+    }
+
     fn sync_locked(
         &self,
         cloud: &CloudRepo,
@@ -193,6 +267,7 @@ impl RepoInner {
         cloud_latest: Option<Arc<SnapshotIndex>>,
         options: &SyncOptions,
         cloud_id: Option<ObjectId>,
+        assets: &mut SyncAssetState,
     ) -> Result<SyncOutcome> {
         let mut outcome = SyncOutcome {
             mode: options.mode,
@@ -208,7 +283,7 @@ impl RepoInner {
                         .index
                 }
             };
-            self.upload_snapshot_locked(cloud, &local)?;
+            self.upload_snapshot_locked(cloud, &local, &assets.deferred)?;
             self.update_latest_baseline_sync(local.id)?;
             outcome.local_id = Some(local.id);
             outcome.resulting_id = Some(local.id);
@@ -223,7 +298,14 @@ impl RepoInner {
             return Ok(outcome);
         }
 
-        self.download_snapshot_locked(cloud, &cloud_latest, &mut outcome.traffic)?;
+        self.download_snapshot_locked(
+            cloud,
+            &cloud_latest,
+            &mut outcome.traffic,
+            &mut assets.deferred,
+            &mut assets.asset,
+            &mut assets.dirty,
+        )?;
 
         let local_files = match &local {
             Some(local) => self.get_files_sync(&local.files)?,
@@ -236,22 +318,57 @@ impl RepoInner {
         };
         let plan = merge_files(&base_files, &local_files, &cloud_files);
 
-        self.apply_merge_changes_sync(&plan, &mut outcome)?;
+        self.apply_merge_changes_sync(&plan, &mut outcome, &assets.deferred)?;
         let merged = self.build_index(&options.memo, &plan.files)?;
         self.store.put_index(&merged)?;
         self.update_latest_sync(merged.id)?;
         self.save_workspace_state(&merged, &plan.files)?;
         outcome.resulting_id = Some(merged.id);
-        outcome.upserts = plan.local_upserts.clone();
-        outcome.removes = plan.local_removes.clone();
+        outcome.upserts = plan
+            .local_upserts
+            .iter()
+            .filter(|file| !assets.deferred.contains(&file.path))
+            .cloned()
+            .collect();
+        outcome.removes = plan
+            .local_removes
+            .iter()
+            .filter(|file| !assets.deferred.contains(&file.path))
+            .cloned()
+            .collect();
         outcome.conflicts = plan.conflicts.clone();
         outcome.conflict_details = plan.conflict_details.clone();
-        outcome.history_paths = self.archive_history(&plan.history_files)?;
+        outcome.history_paths = self.archive_history(&plan.history_files, &assets.deferred)?;
+
+        if let Some((runtime, state)) = &mut assets.asset {
+            let merged_by_path: BTreeMap<&RelPath, &FileManifest> =
+                plan.files.iter().map(|file| (&file.path, file)).collect();
+            let mut changed = assets.dirty;
+            let deferred_paths: Vec<RelPath> = state.deferred.keys().cloned().collect();
+            for path in deferred_paths {
+                match merged_by_path.get(&path) {
+                    Some(file) => {
+                        let file = (*file).clone();
+                        if state.deferred.get(&path) != Some(&file) {
+                            state.deferred.insert(path, file);
+                            changed = true;
+                        }
+                    }
+                    None => {
+                        state.deferred.remove(&path);
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                self.save_asset_state(runtime, state)?;
+            }
+        }
 
         if options.mode == SyncMode::DownloadOnly {
             self.update_latest_baseline_sync(cloud_latest.id)?;
         } else {
-            self.upload_snapshot_locked(cloud, &merged)?;
+            self.upload_snapshot_locked(cloud, &merged, &assets.deferred)?;
             self.update_latest_baseline_sync(merged.id)?;
         }
         Ok(outcome)
@@ -272,28 +389,61 @@ impl RepoInner {
             ..SyncOutcome::default()
         };
         let _ = options;
-        self.upload_snapshot_locked(cloud, local)?;
+        let deferred = self
+            .load_sync_asset_state()?
+            .map(|(_, state)| state.deferred.keys().cloned().collect())
+            .unwrap_or_default();
+        self.upload_snapshot_locked(cloud, local, &deferred)?;
         self.update_latest_baseline_sync(local.id)?;
         Ok(std::mem::take(&mut outcome))
     }
 
-    fn download_snapshot_locked(
+    pub(crate) fn download_snapshot_locked(
         &self,
-        cloud: &CloudRepo,
+        _cloud: &CloudRepo,
         index: &SnapshotIndex,
         traffic: &mut TrafficStats,
+        deferred: &mut BTreeSet<RelPath>,
+        asset: &mut Option<(AssetRuntime, AssetStateV1)>,
+        asset_dirty: &mut bool,
     ) -> Result<()> {
         self.store.put_index(index)?;
         for file_id in &index.files {
-            let file = block_on(cloud.read_file(*file_id))?;
+            let file = self.fetch_file(file_id, traffic)?;
             self.store.put_file(&file)?;
             traffic.download_file_count += 1;
             traffic.download_bytes += file.size;
+
+            if !deferred.contains(&file.path) {
+                if let Some((runtime, state)) = asset {
+                    if runtime.on_demand && runtime.policy.is_asset_path(&file.path) {
+                        let absolute = self.absolute_path(&file.path);
+                        let local_meta =
+                            fs::symlink_metadata(&absolute).ok().and_then(|metadata| {
+                                crate::fsutil::FsMeta::from_metadata(&metadata).ok()
+                            });
+                        if runtime
+                            .policy
+                            .should_defer(&file.path, &file, local_meta.as_ref())
+                        {
+                            state
+                                .deferred
+                                .insert(file.path.clone(), file.as_ref().clone());
+                            deferred.insert(file.path.clone());
+                            *asset_dirty = true;
+                        }
+                    }
+                }
+            }
+
+            if deferred.contains(&file.path) {
+                continue;
+            }
             for chunk_id in &file.chunks {
                 if self.store.contains(ObjectKind::Chunk, *chunk_id) {
                     continue;
                 }
-                let data = block_on(cloud.read_chunk(*chunk_id))?;
+                let data = self.fetch_chunk(*chunk_id, traffic)?;
                 self.store.put_chunk(*chunk_id, &data)?;
                 traffic.download_chunk_count += 1;
                 traffic.download_bytes += u64::try_from(data.len()).unwrap_or(u64::MAX);
@@ -302,24 +452,93 @@ impl RepoInner {
         Ok(())
     }
 
-    fn upload_snapshot_locked(&self, cloud: &CloudRepo, index: &SnapshotIndex) -> Result<()> {
+    fn fetch_file(&self, id: &ObjectId, traffic: &mut TrafficStats) -> Result<Arc<FileManifest>> {
+        if let Some(source) = self.object_source() {
+            match block_on(source.file(*id)) {
+                Ok(file) => {
+                    file.validate()?;
+                    if file.id()? == *id {
+                        traffic.peer_download_file_count += 1;
+                        return Ok(file);
+                    }
+                }
+                Err(_) => {
+                    traffic.peer_fallback_count += 1;
+                }
+            }
+        }
+        let cloud = self.cloud.as_ref().ok_or_else(|| {
+            Error::Protocol("sync requires a configured cloud backend".to_owned())
+        })?;
+        block_on(cloud.read_file(*id))
+    }
+
+    fn fetch_chunk(&self, id: ObjectId, traffic: &mut TrafficStats) -> Result<Vec<u8>> {
+        if let Some(source) = self.object_source() {
+            match block_on(source.chunk(id)) {
+                Ok(data) => {
+                    if crate::hash::hash_chunk(&data) == id {
+                        traffic.peer_download_chunk_count += 1;
+                        traffic.peer_download_bytes +=
+                            u64::try_from(data.len()).unwrap_or(u64::MAX);
+                        return Ok(data);
+                    }
+                }
+                Err(_) => {
+                    traffic.peer_fallback_count += 1;
+                }
+            }
+        }
+        let cloud = self.cloud.as_ref().ok_or_else(|| {
+            Error::Protocol("sync requires a configured cloud backend".to_owned())
+        })?;
+        block_on(cloud.read_chunk(id))
+    }
+
+    fn upload_snapshot_locked(
+        &self,
+        cloud: &CloudRepo,
+        index: &SnapshotIndex,
+        deferred: &BTreeSet<RelPath>,
+    ) -> Result<()> {
         let files = self.get_files_sync(&index.files)?;
         for file in &files {
             for chunk_id in &file.chunks {
-                if !block_on(cloud.contains_object(ObjectKind::Chunk, *chunk_id))? {
-                    let data = self.store.get_chunk(*chunk_id)?;
-                    block_on(cloud.write_chunk(*chunk_id, &data))?;
+                if block_on(cloud.contains_object(ObjectKind::Chunk, *chunk_id))? {
+                    continue;
                 }
+                let data = match self.store.get_chunk(*chunk_id) {
+                    Ok(data) => data,
+                    Err(Error::NotFoundObject(_)) if deferred.contains(&file.path) => {
+                        return Err(Error::AssetNotDownloaded(format!(
+                            "deferred asset {} has chunks that are missing in the cloud",
+                            file.path.as_str()
+                        )));
+                    }
+                    Err(error) => return Err(error),
+                };
+                block_on(cloud.write_chunk(*chunk_id, &data))?;
             }
             block_on(cloud.write_file(file))?;
         }
         block_on(cloud.write_index(index))?;
         block_on(cloud.replace_ref(REF_LATEST, index.id))?;
+        if let Some(source) = self.object_source() {
+            let _ = block_on(source.notify_commit());
+        }
         Ok(())
     }
 
-    fn apply_merge_changes_sync(&self, plan: &MergePlan, outcome: &mut SyncOutcome) -> Result<()> {
+    fn apply_merge_changes_sync(
+        &self,
+        plan: &MergePlan,
+        outcome: &mut SyncOutcome,
+        deferred: &BTreeSet<RelPath>,
+    ) -> Result<()> {
         for file in &plan.local_upserts {
+            if deferred.contains(&file.path) {
+                continue;
+            }
             let data = self.open_file_sync(file)?;
             let absolute = self.absolute_path(&file.path);
             atomic_write(&absolute, &data, None)?;
@@ -328,6 +547,9 @@ impl RepoInner {
             outcome.traffic.download_bytes += file.size;
         }
         for file in &plan.local_removes {
+            if deferred.contains(&file.path) {
+                continue;
+            }
             let absolute = self.absolute_path(&file.path);
             match fs::remove_file(&absolute) {
                 Ok(()) => {}
@@ -377,14 +599,26 @@ impl RepoInner {
         save_file_state(&self.layout.file_state_path(), &state)
     }
 
-    fn archive_history(&self, files: &[FileManifest]) -> Result<Vec<RelPath>> {
+    fn archive_history(
+        &self,
+        files: &[FileManifest],
+        deferred: &BTreeSet<RelPath>,
+    ) -> Result<Vec<RelPath>> {
         if files.is_empty() {
             return Ok(Vec::new());
         }
         let directory = self.history_path.join(format!("{}-sync", self.now_ms()));
         let mut paths = Vec::new();
         for file in files {
-            let data = self.open_file_sync(file)?;
+            let data = match self.open_file_sync(file) {
+                Ok(data) => data,
+                Err(Error::NotFoundObject(_)) if deferred.contains(&file.path) => {
+                    // A deferred losing version has no local chunks. It remains
+                    // recoverable from the cloud snapshot instead.
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             let target = directory.join(file.path.to_relative_path());
             atomic_write(&target, &data, Some(0o600))?;
             paths.push(file.path.clone());
@@ -401,6 +635,12 @@ struct MergePlan {
     conflicts: Vec<FileManifest>,
     conflict_details: Vec<ConflictDetail>,
     history_files: Vec<FileManifest>,
+}
+
+struct SyncAssetState {
+    deferred: BTreeSet<RelPath>,
+    asset: Option<(AssetRuntime, AssetStateV1)>,
+    dirty: bool,
 }
 
 fn merge_files(
@@ -550,13 +790,4 @@ fn merge_files(
     plan.conflicts
         .sort_by(|left, right| left.path.cmp(&right.path));
     plan
-}
-
-fn block_on<F, T>(future: F) -> Result<T>
-where
-    F: std::future::Future<Output = Result<T>>,
-{
-    let handle = tokio::runtime::Handle::try_current()
-        .map_err(|_| Error::Protocol("sync requires a Tokio runtime".to_owned()))?;
-    handle.block_on(future)
 }

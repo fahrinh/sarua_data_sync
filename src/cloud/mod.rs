@@ -12,6 +12,10 @@ use crate::error::{Error, Result};
 use crate::model::{CloudCapabilities, CloudObject, CloudRepoInfo, CloudUsage};
 
 pub mod local;
+#[cfg(feature = "s3")]
+pub mod s3;
+#[cfg(feature = "webdav")]
+pub mod webdav;
 
 /// Validates a cloud repository name.
 pub fn validate_repo_name(name: &str) -> Result<()> {

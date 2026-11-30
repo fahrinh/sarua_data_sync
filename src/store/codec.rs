@@ -88,6 +88,13 @@ impl Codec {
         result
     }
 
+    /// Returns a clone of the repository key for internal subsystems.
+    #[cfg(feature = "lan")]
+    #[must_use]
+    pub(crate) fn key(&self) -> RepoKey {
+        self.key.clone()
+    }
+
     /// Encodes plaintext into the object envelope.
     pub fn encode(&self, kind: ObjectKind, plaintext: &[u8]) -> Result<Vec<u8>> {
         if plaintext.len() > self.max_plaintext {

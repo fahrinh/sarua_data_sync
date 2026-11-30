@@ -309,7 +309,7 @@ impl Repository {
         self.run(RepoInner::cleanup_checkout_temps_sync).await
     }
 
-    async fn run<T, F>(&self, operation: F) -> Result<T>
+    pub(crate) async fn run<T, F>(&self, operation: F) -> Result<T>
     where
         T: Send + 'static,
         F: FnOnce(&RepoInner) -> Result<T> + Send + 'static,
@@ -322,6 +322,18 @@ impl Repository {
 
     pub(crate) async fn run_sync(&self, options: SyncOptions) -> Result<SyncOutcome> {
         self.run(move |inner| inner.sync_sync(&options)).await
+    }
+
+    pub(crate) fn set_object_source_inner(
+        &self,
+        source: Option<Arc<dyn crate::sync::source::ObjectSource>>,
+    ) {
+        self.inner.set_object_source_inner(source);
+    }
+
+    #[cfg(feature = "lan")]
+    pub(crate) fn repo_key_inner(&self) -> crate::options::RepoKey {
+        self.inner.store.key()
     }
 }
 

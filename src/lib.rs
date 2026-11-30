@@ -19,6 +19,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_debug_implementations)]
 
+pub mod assets;
 pub mod chunker;
 pub mod cloud;
 pub mod error;
@@ -27,22 +28,31 @@ pub mod fsutil;
 pub mod hash;
 pub mod hooks;
 pub mod ignore;
+#[cfg(feature = "lan")]
+pub mod lan;
 pub mod model;
 pub mod options;
 pub mod repo;
 pub mod store;
 pub mod sync;
 
+pub use assets::{
+    AssetApply, AssetDownloadOutcome, AssetPolicy, AssetRecovery, AssetStateV1, NoopAssetPolicy,
+};
+pub use cloud::{CloudStore, GetResult, PutCondition, PutResult, Version};
 pub use error::{CloudError, CloudErrorKind, Error, Result};
 pub use events::{NoopObserver, SyncEvent, SyncObserver, TrafficStats};
 pub use hooks::{
     AppPolicy, CheckoutHooks, CheckoutPlan, CheckoutProgress, ConflictContext, ConflictDecision,
     ConflictResolver, ContentMerger, MergeContent, MergeContext,
 };
+#[cfg(feature = "lan")]
+pub use lan::{LanOptions, Manager as LanManager};
 pub use model::{
-    CheckIndex, CheckIndexFile, CheckReport, Chunk, ConflictDetail, ConflictSide, ConflictType,
-    DeviceInfo, FileDelta, FileManifest, IndexDiff, PurgeStat, SnapshotCheck, SnapshotIndex,
-    SnapshotLog, SyncSourceBinding,
+    CheckIndex, CheckIndexFile, CheckReport, Chunk, CloudCapabilities, CloudObject, CloudRepoInfo,
+    CloudStat, CloudUsage, ConflictDetail, ConflictSide, ConflictType, DeviceInfo, FileDelta,
+    FileManifest, IndexDiff, PurgeStat, SnapshotCheck, SnapshotIndex, SnapshotLog, SyncPreview,
+    SyncSourceBinding,
 };
 pub use options::{Clock, Concurrency, RepoKey, RepoOptions, SystemClock};
 pub use repo::{
@@ -51,10 +61,13 @@ pub use repo::{
 pub use store::codec::{Codec, ObjectKind};
 pub use store::layout::RepoLayout;
 pub use store::{ObjectStat, ObjectStore};
+pub use sync::source::{ChunkSource, ObjectSource};
 pub use sync::{SyncMode, SyncOptions, SyncOutcome};
 
 /// Commonly used imports for library consumers.
 pub mod prelude {
+    pub use crate::assets::{AssetPolicy, AssetRecovery, AssetStateV1};
+    pub use crate::cloud::{CloudStore, PutCondition};
     pub use crate::error::{Error, Result};
     pub use crate::hash::ObjectId;
     pub use crate::model::{
@@ -64,4 +77,5 @@ pub mod prelude {
     };
     pub use crate::options::{Concurrency, RepoKey, RepoOptions};
     pub use crate::repo::{CheckoutOptions, IndexOptions, Repository};
+    pub use crate::sync::{SyncMode, SyncOptions, SyncOutcome};
 }

@@ -70,6 +70,13 @@ impl ObjectStore {
         self.codec.key_check()
     }
 
+    /// Returns a clone of the repository key for internal subsystems.
+    #[cfg(feature = "lan")]
+    #[must_use]
+    pub(crate) fn key(&self) -> RepoKey {
+        self.codec.key()
+    }
+
     /// Full-latest cache for this repository.
     #[must_use]
     pub fn full_latest_cache(&self) -> FullLatestCache {

@@ -156,7 +156,7 @@ impl ConflictDetail {
 }
 
 /// Typed file counts used by sync previews.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SyncPreview {
     /// Local latest ID, when available.
     pub local_id: Option<ObjectId>,

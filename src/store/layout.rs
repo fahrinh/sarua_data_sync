@@ -122,6 +122,12 @@ impl RepoLayout {
         self.state_dir().join("full-latest-v1.cbor")
     }
 
+    /// Marker recording that on-demand asset downloads were enabled.
+    #[must_use]
+    pub fn asset_marker_path(&self) -> PathBuf {
+        self.state_dir().join("asset-downloads-v1")
+    }
+
     /// Repo lock path.
     #[must_use]
     pub fn lock_path(&self) -> PathBuf {

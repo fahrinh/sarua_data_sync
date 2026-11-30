@@ -16,6 +16,7 @@ use crate::options::{Clock, RepoOptions};
 use crate::store::ObjectStore;
 use crate::store::layout::RepoLayout;
 use crate::sync::cloud_repo::CloudRepo;
+use crate::sync::source::ObjectSource;
 
 /// Shared repository state accessed by the engine modules.
 pub(crate) struct RepoInner {
@@ -29,6 +30,8 @@ pub(crate) struct RepoInner {
     pub(crate) app_policy: Option<Arc<dyn AppPolicy>>,
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) cloud: Option<Arc<CloudRepo>>,
+    pub(crate) asset: Mutex<Option<crate::assets::state::AssetRuntime>>,
+    pub(crate) object_source: Mutex<Option<Arc<dyn ObjectSource>>>,
     pub(crate) operation_lock: Mutex<()>,
 }
 
@@ -121,6 +124,8 @@ impl RepoInner {
             app_policy: options.app_policy,
             clock,
             cloud,
+            asset: Mutex::new(None),
+            object_source: Mutex::new(None),
             operation_lock: Mutex::new(()),
         })
     }
@@ -174,6 +179,26 @@ impl RepoInner {
     pub(crate) fn absolute_path(&self, path: &RelPath) -> PathBuf {
         self.data_path.join(path.to_relative_path())
     }
+
+    /// Returns the configured external object source, if any.
+    pub(crate) fn object_source(&self) -> Option<Arc<dyn ObjectSource>> {
+        self.object_source.lock().clone()
+    }
+
+    /// Replaces the external object source.
+    pub(crate) fn set_object_source_inner(&self, source: Option<Arc<dyn ObjectSource>>) {
+        *self.object_source.lock() = source;
+    }
+}
+
+/// Runs a future to completion on the current Tokio runtime.
+pub(crate) fn block_on<F, T>(future: F) -> Result<T>
+where
+    F: std::future::Future<Output = Result<T>>,
+{
+    let handle = tokio::runtime::Handle::try_current()
+        .map_err(|_| Error::Protocol("operation requires a Tokio runtime".to_owned()))?;
+    handle.block_on(future)
 }
 
 /// RAII guard for in-process and cross-process repository serialization.

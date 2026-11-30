@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use crate::cloud::{CloudStore, GetResult, PutCondition, PutResult, Version, validate_repo_name};
 use crate::error::{CloudError, Error, Result};
-use crate::fsutil::{RelPath, atomic_write, read_limited, write_new};
+use crate::fsutil::{FileLock, RelPath, atomic_write, read_limited, write_new};
 use crate::model::{CloudCapabilities, CloudObject, CloudRepoInfo, CloudUsage};
 
 const MAX_OBJECT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -43,6 +43,12 @@ impl LocalCloud {
     fn object_path(&self, repo: &str, key: &str) -> Result<PathBuf> {
         let relative = RelPath::parse(key)?;
         Ok(self.repo_root(repo)?.join(relative.to_relative_path()))
+    }
+
+    fn lock_repo(&self, repo: &str) -> Result<FileLock> {
+        validate_repo_name(repo)?;
+        let path = self.root.join(".locks").join(format!("{repo}.lock"));
+        FileLock::acquire(&path, true)
     }
 
     fn list_files(&self, repo: &str, prefix: &str) -> Result<Vec<CloudObject>> {
@@ -156,6 +162,7 @@ impl CloudStore for LocalCloud {
             .parent()
             .ok_or_else(|| Error::invalid_path("cloud object has no parent".to_owned()))?;
         fs::create_dir_all(parent)?;
+        let _lock = self.lock_repo(repo)?;
         let version = content_version(&data);
         match condition {
             PutCondition::Any => {
@@ -231,6 +238,7 @@ impl CloudStore for LocalCloud {
 
     async fn delete(&self, repo: &str, key: &str, condition: Option<&Version>) -> Result<()> {
         let path = self.object_path(repo, key)?;
+        let _lock = self.lock_repo(repo)?;
         if let Some(expected) = condition {
             let current = match fs::read(&path) {
                 Ok(current) => current,

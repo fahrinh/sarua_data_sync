@@ -25,6 +25,12 @@ impl RepoInner {
         options: &CheckoutOptions,
     ) -> Result<CheckoutOutcome> {
         let _guard = self.lock_exclusive()?;
+        let asset_state = self.asset_state_for_index()?;
+        let deferred = asset_state
+            .as_ref()
+            .map(|state| &state.deferred)
+            .cloned()
+            .unwrap_or_default();
         let index = self.store.get_index(id)?;
         let target_files = self.get_files_sync(&index.files)?;
         let target_by_path: HashMap<RelPath, Arc<FileManifest>> = target_files
@@ -37,6 +43,9 @@ impl RepoInner {
 
         let mut upserts = Vec::new();
         for file in &target_files {
+            if deferred.contains_key(&file.path) {
+                continue;
+            }
             let unchanged = scanned_by_path.get(&file.path).is_some_and(|scan| {
                 scan.metadata.is_file
                     && scan.metadata.size == file.size
@@ -49,7 +58,7 @@ impl RepoInner {
 
         let mut removes = Vec::new();
         for scan in &scanned {
-            if target_by_path.contains_key(&scan.path) {
+            if target_by_path.contains_key(&scan.path) || deferred.contains_key(&scan.path) {
                 continue;
             }
             removes.push(FileManifest::removal(

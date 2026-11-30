@@ -1,10 +1,11 @@
 //! Snapshot creation and workspace comparison.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::BufReader;
 use std::sync::Arc;
 
+use crate::assets::state::AssetStateV1;
 use crate::chunker::{ChunkStream, ChunkerConfig};
 use crate::error::{Error, Result};
 use crate::fsutil::RelPath;
@@ -39,8 +40,14 @@ impl RepoInner {
     }
 
     fn index_once(&self, memo: &str, options: IndexOptions) -> Result<IndexOutcome> {
+        let mut asset = self.load_sync_asset_state()?;
+        let mut deferred = asset
+            .as_ref()
+            .map(|(_, state)| state.deferred.clone())
+            .unwrap_or_default();
+        let mut asset_dirty = false;
         let scanned = self.scan_workspace_sync()?;
-        if scanned.is_empty() {
+        if scanned.is_empty() && deferred.is_empty() {
             return Err(Error::EmptyIndex);
         }
 
@@ -64,12 +71,21 @@ impl RepoInner {
             None => FileState::new(ObjectId::ZERO, self.data_path_string(), &self.device.id),
         };
 
-        let mut files = Vec::with_capacity(scanned.len());
+        let mut files = Vec::with_capacity(scanned.len().max(deferred.len()));
         let mut observations =
             FileState::new(ObjectId::ZERO, self.data_path_string(), &self.device.id);
         let mut total_size = 0_u64;
+        let mut scanned_paths = HashSet::with_capacity(scanned.len());
 
         for item in &scanned {
+            scanned_paths.insert(item.path.clone());
+            // A deferred asset remains at its logical version until the host
+            // explicitly materializes it. Placeholder data is never indexed.
+            if let Some(deferred_file) = deferred.get(&item.path) {
+                total_size += deferred_file.size;
+                files.push(Arc::new(deferred_file.clone()));
+                continue;
+            }
             let previous = latest_by_path.get(&item.path).cloned();
             let mut reused = false;
             if !options.full_check {
@@ -99,12 +115,35 @@ impl RepoInner {
                 let manifest = self.build_manifest(item, true)?;
                 total_size += manifest.size;
                 observations.remember(item.path.clone(), manifest.id()?, item.stamp);
+                if let Some((runtime, _)) = &asset {
+                    if runtime.on_demand
+                        && runtime.policy.is_asset_path(&manifest.path)
+                        && runtime.policy.should_defer(
+                            &manifest.path,
+                            &manifest,
+                            Some(&item.metadata),
+                        )
+                        && !deferred.contains_key(&manifest.path)
+                    {
+                        deferred.insert(manifest.path.clone(), manifest.clone());
+                        asset_dirty = true;
+                    }
+                }
                 files.push(Arc::new(manifest));
             }
 
             let current = self.stamp_for_path(&item.path)?;
             if current != item.stamp {
                 return Err(Error::IndexFileChanged(item.path.as_str().to_owned()));
+            }
+        }
+
+        // Logical asset versions whose local file is absent stay in the
+        // snapshot instead of being treated as removals.
+        for (path, file) in &deferred {
+            if !scanned_paths.contains(path) {
+                total_size += file.size;
+                files.push(Arc::new(file.clone()));
             }
         }
 
@@ -119,6 +158,7 @@ impl RepoInner {
             let index = latest.expect("latest index exists when changed is false");
             observations.index_id = index.id;
             save_file_state(&self.layout.file_state_path(), &observations)?;
+            self.persist_asset_deferred(&mut asset, &deferred, asset_dirty)?;
             return Ok(IndexOutcome {
                 index,
                 created: false,
@@ -142,17 +182,53 @@ impl RepoInner {
         self.store.full_latest_cache().save(&full_latest)?;
         observations.index_id = index.id;
         save_file_state(&self.layout.file_state_path(), &observations)?;
+        self.persist_asset_deferred(&mut asset, &deferred, asset_dirty)?;
         Ok(IndexOutcome {
             index: Arc::new(index),
             created: true,
         })
     }
 
+    fn persist_asset_deferred(
+        &self,
+        asset: &mut Option<(crate::assets::state::AssetRuntime, AssetStateV1)>,
+        deferred: &BTreeMap<RelPath, FileManifest>,
+        dirty: bool,
+    ) -> Result<()> {
+        if !dirty {
+            return Ok(());
+        }
+        if let Some((runtime, state)) = asset {
+            state.deferred = deferred.clone();
+            self.save_asset_state(runtime, state)?;
+        }
+        Ok(())
+    }
+
+    /// Loads asset state for indexing, refusing to continue across an
+    /// unrecovered apply boundary.
+    pub(crate) fn asset_state_for_index(&self) -> Result<Option<AssetStateV1>> {
+        let Some(runtime) = self.asset_runtime() else {
+            return Ok(None);
+        };
+        let state = self.load_asset_state(&runtime)?;
+        if state.pending.is_some() {
+            return Err(Error::AssetApplyPending);
+        }
+        Ok(Some(state))
+    }
+
     /// Checks whether the workspace differs from the latest snapshot.
     pub(crate) fn check_snapshot_sync(&self) -> Result<SnapshotCheck> {
         let _guard = self.lock_exclusive()?;
+        let asset_state = self.asset_state_for_index()?;
+        let deferred = asset_state
+            .as_ref()
+            .map(|state| &state.deferred)
+            .cloned()
+            .unwrap_or_default();
         let scanned = self.scan_workspace_sync()?;
-        if scanned.is_empty() {
+        if scanned.is_empty() && deferred.is_empty() {
             return Err(Error::EmptyIndex);
         }
         let latest = self.latest_sync()?;
@@ -171,7 +247,12 @@ impl RepoInner {
             &self.device.id,
         );
 
+        let mut scanned_paths = HashSet::new();
         for item in &scanned {
+            scanned_paths.insert(item.path.clone());
+            if deferred.contains_key(&item.path) {
+                continue;
+            }
             let Some(previous) = by_path.get(&item.path) else {
                 return Ok(SnapshotCheck { changed: true });
             };
@@ -183,8 +264,10 @@ impl RepoInner {
                 return Ok(SnapshotCheck { changed: true });
             }
         }
-        if scanned.len() != by_path.len() {
-            return Ok(SnapshotCheck { changed: true });
+        for path in by_path.keys() {
+            if !scanned_paths.contains(path) && !deferred.contains_key(path) {
+                return Ok(SnapshotCheck { changed: true });
+            }
         }
         Ok(SnapshotCheck { changed: false })
     }
