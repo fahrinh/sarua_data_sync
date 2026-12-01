@@ -31,6 +31,7 @@ Implemented:
 - LAN peer sync with authenticated TLS, mDNS/manual discovery, and cloud fallback
 - on-demand assets with encrypted state, deferred snapshots, recovery, and acknowledgement
 - tagged cloud backup upload/download and cloud integrity/purge/stat helpers
+- cloud missing-object repair that re-uploads local chunks, manifests, and indexes
 - feature-gated `sarua-sync` manual/test CLI with JSON output
 - architecture, format, and security documentation
 - benchmarks, fuzz targets, and a cross-platform CI matrix
@@ -109,7 +110,7 @@ sarua-sync tag add <id> v1
 sarua-sync tag list
 sarua-sync diff <left> <right>
 sarua-sync search "notes/" --name
-sarua-sync check [--cloud]
+sarua-sync check [--cloud] [--repair]
 sarua-sync purge [--cloud] [--retain <id>...]
 sarua-sync sync [--download|--upload] [--preview]
 sarua-sync cloud repos|stat|logs|tags

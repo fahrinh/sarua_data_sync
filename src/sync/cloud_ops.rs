@@ -172,10 +172,18 @@ impl RepoInner {
             check_time_ms: self.now_ms(),
             ..CheckReport::default()
         };
-        let Some(index) = block_on(cloud.latest())? else {
+        let Some((index_id, _)) = block_on(cloud.read_ref(REF_LATEST))? else {
             return Ok(report);
         };
         report.check_count += 1;
+        let index = match block_on(cloud.read_index(index_id)) {
+            Ok(index) => index,
+            Err(error) if error.is_not_found() => {
+                report.missing_objects = vec![index_id];
+                return Ok(report);
+            }
+            Err(error) => return Err(error),
+        };
         let mut missing = HashSet::new();
         for file_id in &index.files {
             report.check_count += 1;
@@ -200,6 +208,84 @@ impl RepoInner {
         report.missing_objects = missing.into_iter().collect();
         report.missing_objects.sort_unstable();
         Ok(report)
+    }
+
+    pub(crate) fn repair_cloud_sync(&self) -> Result<CheckReport> {
+        let cloud = self.require_cloud()?;
+        let lock = block_on(cloud.acquire_lock(&self.device.id, 65_000, self.now_ms()))?;
+        let result = (|| {
+            let mut report = CheckReport {
+                check_time_ms: self.now_ms(),
+                ..CheckReport::default()
+            };
+            let Some((index_id, _)) = block_on(cloud.read_ref(REF_LATEST))? else {
+                return Ok(report);
+            };
+
+            report.check_count += 1;
+            let index = if block_on(cloud.contains_object(ObjectKind::Index, index_id))? {
+                block_on(cloud.read_index(index_id))?
+            } else {
+                let index = match self.store.get_index(index_id) {
+                    Ok(index) => index,
+                    Err(error) if error.is_not_found() => {
+                        report.missing_objects.push(index_id);
+                        report.missing_objects.sort_unstable();
+                        report.missing_objects.dedup();
+                        return Ok(report);
+                    }
+                    Err(error) => return Err(error),
+                };
+                block_on(cloud.write_index(&index))?;
+                report.fix_count += 1;
+                index
+            };
+
+            for file_id in &index.files {
+                report.check_count += 1;
+                let file = if block_on(cloud.contains_object(ObjectKind::File, *file_id))? {
+                    block_on(cloud.read_file(*file_id))?
+                } else {
+                    let file = match self.store.get_file(*file_id) {
+                        Ok(file) => file,
+                        Err(error) if error.is_not_found() => {
+                            report.missing_objects.push(*file_id);
+                            continue;
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    block_on(cloud.write_file(&file))?;
+                    report.fix_count += 1;
+                    file
+                };
+                for chunk in &file.chunks {
+                    report.check_count += 1;
+                    if block_on(cloud.contains_object(ObjectKind::Chunk, *chunk))? {
+                        continue;
+                    }
+                    match self.store.get_chunk(*chunk) {
+                        Ok(data) => {
+                            block_on(cloud.write_chunk(*chunk, &data))?;
+                            report.fix_count += 1;
+                        }
+                        Err(error) if error.is_not_found() => {
+                            report.missing_objects.push(*chunk);
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+            }
+
+            report.missing_objects.sort_unstable();
+            report.missing_objects.dedup();
+            Ok(report)
+        })();
+        let release = block_on(cloud.release_lock(&lock));
+        match (result, release) {
+            (Err(error), _) => Err(error),
+            (Ok(_), Err(error)) => Err(error),
+            (Ok(report), Ok(())) => Ok(report),
+        }
     }
 
     pub(crate) fn purge_cloud_sync(&self) -> Result<PurgeStat> {
@@ -374,6 +460,11 @@ impl Repository {
     /// Verifies objects referenced by the cloud latest snapshot.
     pub async fn check_cloud(&self) -> Result<CheckReport> {
         self.run(RepoInner::check_cloud_sync).await
+    }
+
+    /// Re-uploads missing cloud objects referenced by the latest snapshot.
+    pub async fn repair_cloud(&self) -> Result<CheckReport> {
+        self.run(RepoInner::repair_cloud_sync).await
     }
 
     /// Deletes unreferenced cloud indexes and objects while holding the cloud lease.

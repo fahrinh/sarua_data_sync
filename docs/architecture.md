@@ -93,6 +93,11 @@ semantics live in `CloudRepo`, not the backends.
 8. Advance `refs/latest-sync` only after the merged state is durable.
 9. Release the cloud lease.
 
+Uploads verify every chunk and file manifest before writing the index, and the
+index is read back before `refs/latest` advances. `check --cloud --repair`
+re-uploads missing chunks, file manifests, and indexes from the local store;
+objects missing locally are reported without advancing any ref.
+
 Equal content with different timestamps converges without a conflict.
 Metadata-only changes choose the newer metadata. Both-changed content creates a
 conflict; the losing version is returned to the caller and archived under

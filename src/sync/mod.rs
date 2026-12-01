@@ -555,7 +555,9 @@ impl RepoInner {
             }
             block_on(cloud.write_file(file))?;
         }
+        verify_cloud_objects(cloud, &files)?;
         block_on(cloud.write_index(index))?;
+        verify_cloud_index(cloud, index)?;
         block_on(cloud.replace_ref(REF_LATEST, index.id))?;
         if let Some(source) = self.object_source() {
             let _ = block_on(source.notify_commit());
@@ -771,6 +773,36 @@ impl RepoInner {
 struct SyncRun<'a> {
     options: &'a SyncOptions,
     hooks: &'a SyncHooks,
+}
+
+fn verify_cloud_objects(cloud: &CloudRepo, files: &[Arc<FileManifest>]) -> Result<()> {
+    for file in files {
+        let file_id = file.id()?;
+        if !block_on(cloud.contains_object(ObjectKind::File, file_id))? {
+            return Err(Error::RepoFatal(format!(
+                "cloud file manifest {file_id} missing after upload"
+            )));
+        }
+        for chunk in &file.chunks {
+            if !block_on(cloud.contains_object(ObjectKind::Chunk, *chunk))? {
+                return Err(Error::RepoFatal(format!(
+                    "cloud chunk {chunk} missing after upload"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn verify_cloud_index(cloud: &CloudRepo, index: &SnapshotIndex) -> Result<()> {
+    let readback = block_on(cloud.read_index(index.id))?;
+    if readback.id != index.id {
+        return Err(Error::RepoFatal(format!(
+            "cloud index {} failed read-back verification",
+            index.id
+        )));
+    }
+    Ok(())
 }
 
 #[derive(Default)]

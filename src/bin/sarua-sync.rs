@@ -96,6 +96,9 @@ enum Command {
         repo: RepoArgs,
         #[arg(long)]
         cloud: bool,
+        /// Re-upload missing cloud objects from the local store.
+        #[arg(long)]
+        repair: bool,
         #[command(flatten)]
         cloud_args: CloudArgs,
     },
@@ -622,15 +625,23 @@ async fn run(cli: Cli) -> sarua_data_sync::Result<()> {
         Command::Check {
             repo,
             cloud,
+            repair,
             cloud_args,
         } => {
+            if repair && !cloud {
+                return Err(sarua_data_sync::Error::Protocol(
+                    "check --repair requires --cloud".to_owned(),
+                ));
+            }
             let repository = if cloud {
                 let backend = cloud_args.build()?;
                 open_repo_with_cloud(&repo, backend, &cloud_args.cloud_repo).await?
             } else {
                 open_repo(&repo).await?
             };
-            let report = if cloud {
+            let report = if repair {
+                repository.repair_cloud().await?
+            } else if cloud {
                 repository.check_cloud().await?
             } else {
                 repository.check().await?
@@ -639,7 +650,7 @@ async fn run(cli: Cli) -> sarua_data_sync::Result<()> {
                 println!("{}", serde_json::to_string(&report).unwrap_or_default());
             } else {
                 println!(
-                    "checked={} missing={} fix={}",
+                    "checked={} missing={} fixed={}",
                     report.check_count,
                     report.missing_objects.len(),
                     report.fix_count
