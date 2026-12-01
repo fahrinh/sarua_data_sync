@@ -27,6 +27,7 @@ Implemented:
 - local repository open/index/check-snapshot/checkout/diff/tags/logs/search/purge/check/reset
 - local-folder, S3-compatible, and WebDAV cloud backends with conditional writes and version tokens
 - two-way sync, download-only sync, upload-only sync, cloud lease lock, conflicts and history
+- one-way sync-source binding with preview, legacy adoption, and baseline enforcement
 - LAN peer sync with authenticated TLS, mDNS/manual discovery, and cloud fallback
 - on-demand assets with encrypted state, deferred snapshots, recovery, and acknowledgement
 - tagged cloud backup upload/download and cloud integrity/purge/stat helpers

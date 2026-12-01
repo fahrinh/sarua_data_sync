@@ -19,4 +19,4 @@ pub use diff::{
 pub use file::FileManifest;
 pub use index::{CheckIndex, CheckIndexFile, CheckReport, PurgeStat, SnapshotCheck, SnapshotIndex};
 pub use log::SnapshotLog;
-pub use reference::{SyncSourceBinding, validate_ref_id, validate_tag_name};
+pub use reference::{SyncSourceBinding, SyncSourcePreview, validate_ref_id, validate_tag_name};

@@ -50,6 +50,29 @@ impl SyncSourceBinding {
     }
 }
 
+/// Side-effect-free preview of applying a cloud index in a one-way sync.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncSourcePreview {
+    /// Bound opaque source digest, when a binding exists.
+    pub source: Option<String>,
+    /// Bound baseline snapshot, when a binding exists.
+    pub baseline: Option<ObjectId>,
+    /// Local latest snapshot ID, when available.
+    pub local_id: Option<ObjectId>,
+    /// Cloud index being previewed.
+    pub cloud_id: ObjectId,
+    /// Number of local files.
+    pub local_files: usize,
+    /// Number of files in the previewed cloud index.
+    pub cloud_files: usize,
+    /// Number of local files that would be overwritten.
+    pub overwrite_files: usize,
+    /// Number of local files that would be removed.
+    pub remove_files: usize,
+    /// Number of conflicts that would materialize a losing version.
+    pub conflict_files: usize,
+}
+
 /// Validates a ref value, which must be canonical lowercase 64-hex.
 pub fn validate_ref_id(value: &str) -> Result<ObjectId> {
     if !ObjectId::is_canonical_str(value) {

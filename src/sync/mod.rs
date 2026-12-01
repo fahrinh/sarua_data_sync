@@ -4,6 +4,7 @@ pub mod cloud_lock;
 pub mod cloud_ops;
 pub mod cloud_repo;
 pub mod source;
+pub mod source_binding;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
@@ -130,7 +131,7 @@ impl crate::repo::Repository {
         options: SyncOptions,
         hooks: SyncHooks,
     ) -> Result<SyncOutcome> {
-        self.run(move |inner| inner.sync_sync(&options, &hooks))
+        self.run(move |inner| inner.sync_sync(&options, &hooks, None))
             .await
     }
 
@@ -207,8 +208,12 @@ impl RepoInner {
         &self,
         options: &SyncOptions,
         hooks: &SyncHooks,
+        requested_source: Option<&str>,
     ) -> Result<SyncOutcome> {
         let _guard = self.lock_exclusive()?;
+        if options.mode == SyncMode::DownloadOnly {
+            self.check_download_guard(requested_source)?;
+        }
         let cloud = self.cloud.clone().ok_or_else(|| {
             Error::Protocol("sync requires a configured cloud backend".to_owned())
         })?;
@@ -258,6 +263,9 @@ impl RepoInner {
             (Err(error), _) => Err(error),
             (Ok(_), Err(error)) => Err(error),
             (Ok(mut outcome), Ok(())) => {
+                if options.mode == SyncMode::DownloadOnly {
+                    self.refresh_sync_source_baseline()?;
+                }
                 if outcome.local_id.is_none() {
                     outcome.local_id = local_id;
                 }
@@ -301,6 +309,11 @@ impl RepoInner {
                         .index
                 }
             };
+            if options.mode == SyncMode::DownloadOnly {
+                outcome.local_id = Some(local.id);
+                outcome.resulting_id = Some(local.id);
+                return Ok(outcome);
+            }
             self.upload_snapshot_locked(cloud, &local, &assets.deferred)?;
             self.update_latest_baseline_sync(local.id)?;
             outcome.local_id = Some(local.id);

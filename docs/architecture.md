@@ -103,6 +103,14 @@ side.
 sync can resume. Temporary checkout files are named `.sarua-tmp-*` and cleaned
 separately.
 
+Download-only sync can be bound to an opaque source digest in
+`sync-source.cbor`. The binding also records the baseline snapshot. Before a
+bound download starts, the requested source and the local baseline must still
+match the binding. A mismatch returns `SyncSourceChanged` before any cloud or
+workspace mutation. A successful download advances the binding baseline. Use
+`preview_sync_source` before explicit reconfiguration and
+`bind_legacy_sync_source` when adopting a repository that predates the binding.
+
 ## On-demand assets
 
 Asset mode keeps logical file versions in snapshots while allowing their chunks

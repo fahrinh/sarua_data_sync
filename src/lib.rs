@@ -52,7 +52,7 @@ pub use model::{
     CheckIndex, CheckIndexFile, CheckReport, Chunk, CloudCapabilities, CloudObject, CloudRepoInfo,
     CloudStat, CloudUsage, ConflictDetail, ConflictSide, ConflictType, DeviceInfo, FileDelta,
     FileManifest, IndexDiff, PurgeStat, SnapshotCheck, SnapshotIndex, SnapshotLog, SyncPreview,
-    SyncSourceBinding,
+    SyncSourceBinding, SyncSourcePreview,
 };
 pub use options::{Clock, Concurrency, RepoKey, RepoOptions, SystemClock};
 pub use repo::{
@@ -74,7 +74,7 @@ pub mod prelude {
     pub use crate::model::{
         CheckIndex, CheckReport, ConflictDetail, ConflictSide, ConflictType, DeviceInfo, FileDelta,
         FileManifest, IndexDiff, PurgeStat, SnapshotCheck, SnapshotIndex, SnapshotLog,
-        SyncSourceBinding,
+        SyncSourceBinding, SyncSourcePreview,
     };
     pub use crate::options::{Concurrency, RepoKey, RepoOptions};
     pub use crate::repo::{CheckoutOptions, IndexOptions, Repository};

@@ -73,7 +73,10 @@ source: string         // opaque caller digest, 1..4096 chars
 baseline: ObjectId?    // last synchronized snapshot
 ```
 
-The binding never contains keys or credentials.
+The binding never contains keys or credentials. A bound download-only sync
+rejects a changed source or a baseline that no longer matches `latest-sync` with
+`SyncSourceChanged`. A successful bound download rewrites the baseline. The file
+is atomic and mode `0600`.
 
 ## Asset state
 

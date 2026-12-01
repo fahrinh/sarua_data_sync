@@ -308,6 +308,10 @@ impl Repository {
         self.run(RepoInner::cleanup_checkout_temps_sync).await
     }
 
+    pub(crate) fn repo_inner(&self) -> &RepoInner {
+        &self.inner
+    }
+
     pub(crate) async fn run<T, F>(&self, operation: F) -> Result<T>
     where
         T: Send + 'static,
