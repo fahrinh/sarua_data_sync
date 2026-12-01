@@ -10,10 +10,13 @@ use std::fs;
 use std::sync::Arc;
 
 use crate::assets::state::{AssetRuntime, AssetStateV1};
+use crate::chunker::{ChunkerConfig, chunk_bytes};
 use crate::error::{Error, Result};
 use crate::events::TrafficStats;
 use crate::fsutil::{RelPath, atomic_write};
 use crate::hash::ObjectId;
+pub use crate::hooks::SyncHooks;
+use crate::hooks::{ConflictContext, MergeContent, MergeContext};
 use crate::model::{
     ConflictDetail, ConflictSide, ConflictType, FileManifest, SnapshotIndex, SyncPreview,
     classify_file_delta,
@@ -121,9 +124,19 @@ impl SyncOutcome {
 }
 
 impl crate::repo::Repository {
+    /// Runs a two-way or one-way sync with application hooks.
+    pub async fn sync_with_hooks(
+        &self,
+        options: SyncOptions,
+        hooks: SyncHooks,
+    ) -> Result<SyncOutcome> {
+        self.run(move |inner| inner.sync_sync(&options, &hooks))
+            .await
+    }
+
     /// Runs a two-way or one-way sync.
     pub async fn sync(&self, options: SyncOptions) -> Result<SyncOutcome> {
-        self.run_sync(options).await
+        self.sync_with_hooks(options, SyncHooks::default()).await
     }
 
     /// Convenience wrapper for download-only sync.
@@ -167,7 +180,7 @@ impl RepoInner {
             Some(base) => self.get_files_sync(&base.files)?,
             None => Vec::new(),
         };
-        let plan = merge_files(&base_files, &local_files, &cloud_files);
+        let plan = finalize_decisions(classify_decisions(&base_files, &local_files, &cloud_files));
         let cloud_by_path: BTreeMap<RelPath, &FileManifest> = cloud_files
             .iter()
             .map(|file| (file.path.clone(), file.as_ref()))
@@ -190,7 +203,11 @@ impl RepoInner {
         })
     }
 
-    pub(crate) fn sync_sync(&self, options: &SyncOptions) -> Result<SyncOutcome> {
+    pub(crate) fn sync_sync(
+        &self,
+        options: &SyncOptions,
+        hooks: &SyncHooks,
+    ) -> Result<SyncOutcome> {
         let _guard = self.lock_exclusive()?;
         let cloud = self.cloud.clone().ok_or_else(|| {
             Error::Protocol("sync requires a configured cloud backend".to_owned())
@@ -229,7 +246,7 @@ impl RepoInner {
                     &cloud,
                     local,
                     cloud_latest,
-                    options,
+                    SyncRun { options, hooks },
                     cloud_id,
                     &mut sync_assets,
                 ),
@@ -265,10 +282,11 @@ impl RepoInner {
         cloud: &CloudRepo,
         local: Option<Arc<SnapshotIndex>>,
         cloud_latest: Option<Arc<SnapshotIndex>>,
-        options: &SyncOptions,
+        run: SyncRun<'_>,
         cloud_id: Option<ObjectId>,
         assets: &mut SyncAssetState,
     ) -> Result<SyncOutcome> {
+        let SyncRun { options, hooks } = run;
         let mut outcome = SyncOutcome {
             mode: options.mode,
             local_id: local.as_ref().map(|index| index.id),
@@ -316,7 +334,10 @@ impl RepoInner {
             Some(base) => self.get_files_sync(&base.files)?,
             None => Vec::new(),
         };
-        let plan = merge_files(&base_files, &local_files, &cloud_files);
+        let plan = finalize_decisions(self.apply_sync_hooks(
+            classify_decisions(&base_files, &local_files, &cloud_files),
+            hooks,
+        )?);
 
         self.apply_merge_changes_sync(&plan, &mut outcome, &assets.deferred)?;
         let merged = self.build_index(&options.memo, &plan.files)?;
@@ -560,6 +581,113 @@ impl RepoInner {
         Ok(())
     }
 
+    fn apply_sync_hooks(
+        &self,
+        mut decisions: Vec<PathDecision>,
+        hooks: &SyncHooks,
+    ) -> Result<Vec<PathDecision>> {
+        if hooks.content_merger.is_none() && hooks.conflict_resolver.is_none() {
+            return Ok(decisions);
+        }
+        for decision in &mut decisions {
+            if decision.conflict_type != Some(ConflictType::LocalUpsertCloudUpsert)
+                || decision.path.file_name().ends_with(".tmp")
+            {
+                continue;
+            }
+            let Some(policy) = self.app_policy.as_ref() else {
+                continue;
+            };
+            if !policy.allow_structured_merge(&decision.path) {
+                continue;
+            }
+            let Some(merger) = hooks.content_merger.as_ref() else {
+                continue;
+            };
+            let (Some(local), Some(cloud)) = (decision.local.clone(), decision.cloud.clone())
+            else {
+                continue;
+            };
+            let local_content = match self.open_file_sync(&local) {
+                Ok(data) => data,
+                Err(Error::NotFoundObject(_)) => continue,
+                Err(error) => return Err(error),
+            };
+            let cloud_content = match self.open_file_sync(&cloud) {
+                Ok(data) => data,
+                Err(Error::NotFoundObject(_)) => continue,
+                Err(error) => return Err(error),
+            };
+            let context = MergeContext {
+                path: &decision.path,
+                base: decision.base.as_ref(),
+                local: &local,
+                cloud: &cloud,
+                local_content: &local_content,
+                cloud_content: &cloud_content,
+            };
+            match block_on(merger.merge(&context)) {
+                Ok(MergeContent::Merged(bytes)) => {
+                    let winner = if bytes == local_content {
+                        local
+                    } else if bytes == cloud_content {
+                        cloud
+                    } else {
+                        self.persist_merged_content(&decision.path, &bytes)?
+                    };
+                    decision.winner = Some(winner);
+                    decision.loser = None;
+                    decision.conflict_type = None;
+                }
+                Ok(MergeContent::Conflict) | Err(_) => {}
+            }
+        }
+
+        for decision in &mut decisions {
+            if decision.conflict_type.is_none() || decision.path.file_name().ends_with(".tmp") {
+                continue;
+            }
+            let Some(resolver) = hooks.conflict_resolver.as_ref() else {
+                continue;
+            };
+            let conflict_type = decision.conflict_type.expect("conflict type checked above");
+            let context = ConflictContext {
+                path: &decision.path,
+                conflict_type,
+                base: decision.base.as_ref(),
+                local: decision.local.as_ref(),
+                cloud: decision.cloud.as_ref(),
+            };
+            let resolution = block_on(resolver.resolve(&context))?;
+            let (winner, loser) = match resolution.winner {
+                ConflictSide::Local => (decision.local.clone(), decision.cloud.clone()),
+                ConflictSide::Cloud => (decision.cloud.clone(), decision.local.clone()),
+            };
+            decision.winner = winner;
+            decision.loser = loser;
+            decision.winner_side = resolution.winner;
+            decision.archive_loser = resolution.archive_loser;
+            decision.reason = resolution.reason;
+        }
+
+        Ok(decisions)
+    }
+
+    fn persist_merged_content(&self, path: &RelPath, data: &[u8]) -> Result<FileManifest> {
+        let mut chunks = Vec::new();
+        for chunk in chunk_bytes(data, ChunkerConfig::default())? {
+            chunks.push(self.store.put_chunk_data(&chunk.data)?);
+        }
+        let manifest = FileManifest::new(
+            path.clone(),
+            u64::try_from(data.len()).unwrap_or(u64::MAX),
+            self.now_ms(),
+            chunks,
+        )?;
+        self.store.put_file(&manifest)?;
+        Ok(manifest)
+    }
+
     fn build_index(&self, memo: &str, files: &[FileManifest]) -> Result<SnapshotIndex> {
         let mut ids = files
             .iter()
@@ -627,6 +755,11 @@ impl RepoInner {
     }
 }
 
+struct SyncRun<'a> {
+    options: &'a SyncOptions,
+    hooks: &'a SyncHooks,
+}
+
 #[derive(Default)]
 struct MergePlan {
     files: Vec<FileManifest>,
@@ -637,17 +770,30 @@ struct MergePlan {
     history_files: Vec<FileManifest>,
 }
 
+struct PathDecision {
+    path: RelPath,
+    base: Option<FileManifest>,
+    local: Option<FileManifest>,
+    cloud: Option<FileManifest>,
+    winner: Option<FileManifest>,
+    loser: Option<FileManifest>,
+    winner_side: ConflictSide,
+    conflict_type: Option<ConflictType>,
+    archive_loser: bool,
+    reason: Option<String>,
+}
+
 struct SyncAssetState {
     deferred: BTreeSet<RelPath>,
     asset: Option<(AssetRuntime, AssetStateV1)>,
     dirty: bool,
 }
 
-fn merge_files(
+fn classify_decisions(
     base_files: &[Arc<FileManifest>],
     local_files: &[Arc<FileManifest>],
     cloud_files: &[Arc<FileManifest>],
-) -> MergePlan {
+) -> Vec<PathDecision> {
     let base: BTreeMap<RelPath, Arc<FileManifest>> = base_files
         .iter()
         .map(|file| (file.path.clone(), Arc::clone(file)))
@@ -667,58 +813,70 @@ fn merge_files(
         .cloned()
         .collect();
 
-    let mut plan = MergePlan::default();
-    let mut history_keys = HashSet::new();
+    let mut decisions = Vec::new();
     for path in paths {
         let base_file = base.get(&path).map(AsRef::as_ref);
         let local_file = local.get(&path).map(AsRef::as_ref);
         let cloud_file = cloud.get(&path).map(AsRef::as_ref);
         let local_delta = classify_file_delta(base_file, local_file);
         let cloud_delta = classify_file_delta(base_file, cloud_file);
-
-        let mut winner: Option<&FileManifest> = None;
-        let mut loser: Option<&FileManifest> = None;
-        let mut conflict_type = None;
+        let mut decision = PathDecision {
+            path: path.clone(),
+            base: base_file.cloned(),
+            local: local_file.cloned(),
+            cloud: cloud_file.cloned(),
+            winner: None,
+            loser: None,
+            winner_side: ConflictSide::Local,
+            conflict_type: None,
+            archive_loser: true,
+            reason: None,
+        };
 
         match (local_file, cloud_file) {
             (None, None) => {}
             (Some(local_file), None) => {
                 if base_file.is_some() && local_delta.content_changed() {
-                    winner = Some(local_file);
-                    conflict_type = Some(ConflictType::LocalUpsertCloudRemove);
+                    decision.winner = Some(local_file.clone());
+                    decision.conflict_type = Some(ConflictType::LocalUpsertCloudRemove);
                 } else if base_file.is_none() {
-                    winner = Some(local_file);
+                    decision.winner = Some(local_file.clone());
                 }
             }
             (None, Some(cloud_file)) => {
                 if base_file.is_some() && cloud_delta.content_changed() {
-                    winner = Some(cloud_file);
-                    conflict_type = Some(ConflictType::LocalRemoveCloudUpsert);
+                    decision.winner = Some(cloud_file.clone());
+                    decision.winner_side = ConflictSide::Cloud;
+                    decision.conflict_type = Some(ConflictType::LocalRemoveCloudUpsert);
                 } else if base_file.is_none() {
-                    winner = Some(cloud_file);
+                    decision.winner = Some(cloud_file.clone());
+                    decision.winner_side = ConflictSide::Cloud;
                 }
             }
             (Some(local_file), Some(cloud_file)) => {
                 if local_file.content_eq(cloud_file)
                     || (!local_delta.content_changed() && !cloud_delta.content_changed())
                 {
-                    winner = Some(if cloud_file.updated_ms > local_file.updated_ms {
-                        cloud_file
-                    } else {
-                        local_file
-                    });
-                } else if !local_delta.content_changed() {
-                    winner = Some(cloud_file);
-                } else if !cloud_delta.content_changed() {
-                    winner = Some(local_file);
-                } else {
-                    conflict_type = Some(ConflictType::LocalUpsertCloudUpsert);
                     if cloud_file.updated_ms > local_file.updated_ms {
-                        winner = Some(cloud_file);
-                        loser = Some(local_file);
+                        decision.winner = Some(cloud_file.clone());
+                        decision.winner_side = ConflictSide::Cloud;
                     } else {
-                        winner = Some(local_file);
-                        loser = Some(cloud_file);
+                        decision.winner = Some(local_file.clone());
+                    }
+                } else if !local_delta.content_changed() {
+                    decision.winner = Some(cloud_file.clone());
+                    decision.winner_side = ConflictSide::Cloud;
+                } else if !cloud_delta.content_changed() {
+                    decision.winner = Some(local_file.clone());
+                } else {
+                    decision.conflict_type = Some(ConflictType::LocalUpsertCloudUpsert);
+                    if cloud_file.updated_ms > local_file.updated_ms {
+                        decision.winner = Some(cloud_file.clone());
+                        decision.winner_side = ConflictSide::Cloud;
+                        decision.loser = Some(local_file.clone());
+                    } else {
+                        decision.winner = Some(local_file.clone());
+                        decision.loser = Some(cloud_file.clone());
                     }
                 }
             }
@@ -727,23 +885,33 @@ fn merge_files(
         // Never apply a cloud `.tmp` file over a local version.
         if path.file_name().ends_with(".tmp") {
             if let Some(cloud_file) = cloud_file {
-                if winner.is_some_and(|file| {
+                if decision.winner.as_ref().is_some_and(|file| {
                     file.content_eq(cloud_file) && file.updated_ms == cloud_file.updated_ms
                 }) {
                     if let Some(local_file) = local_file {
-                        winner = Some(local_file);
-                        loser = Some(cloud_file);
+                        decision.winner = Some(local_file.clone());
+                        decision.winner_side = ConflictSide::Local;
+                        decision.loser = Some(cloud_file.clone());
                     } else {
-                        winner = None;
-                        conflict_type = None;
+                        decision.winner = None;
+                        decision.conflict_type = None;
                     }
                 }
             }
         }
 
-        if let Some(winner) = winner {
+        decisions.push(decision);
+    }
+    decisions
+}
+
+fn finalize_decisions(decisions: Vec<PathDecision>) -> MergePlan {
+    let mut plan = MergePlan::default();
+    let mut history_keys = HashSet::new();
+    for decision in decisions {
+        if let Some(winner) = &decision.winner {
             plan.files.push(winner.clone());
-            let local_same = local_file.is_some_and(|local_file| {
+            let local_same = decision.local.as_ref().is_some_and(|local_file| {
                 local_file.content_eq(winner)
                     && local_file.updated_ms == winner.updated_ms
                     && local_file.path == winner.path
@@ -751,34 +919,28 @@ fn merge_files(
             if !local_same {
                 plan.local_upserts.push(winner.clone());
             }
-        } else if let Some(local_file) = local_file {
+        } else if let Some(local_file) = &decision.local {
             plan.local_removes.push(local_file.clone());
         }
 
-        if let Some(loser) = loser {
-            plan.conflicts.push(loser.clone());
-            if history_keys.insert(loser.path.clone()) {
-                plan.history_files.push(loser.clone());
+        if decision.archive_loser {
+            if let Some(loser) = &decision.loser {
+                plan.conflicts.push(loser.clone());
+                if history_keys.insert(loser.path.clone()) {
+                    plan.history_files.push(loser.clone());
+                }
             }
         }
 
-        if let Some(conflict_type) = conflict_type {
-            let winner_side = if winner.is_some_and(|winner| {
-                cloud_file.is_some_and(|cloud_file| {
-                    cloud_file.content_eq(winner) && cloud_file.updated_ms == winner.updated_ms
-                })
-            }) {
-                ConflictSide::Cloud
-            } else {
-                ConflictSide::Local
-            };
+        if let Some(conflict_type) = decision.conflict_type {
             plan.conflict_details.push(ConflictDetail {
-                path,
+                path: decision.path,
                 conflict_type,
-                base: base_file.cloned(),
-                local: local_file.cloned(),
-                cloud: cloud_file.cloned(),
-                winner: winner_side,
+                base: decision.base,
+                local: decision.local,
+                cloud: decision.cloud,
+                winner: decision.winner_side,
+                reason: decision.reason,
             });
         }
     }

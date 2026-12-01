@@ -44,7 +44,7 @@ pub use error::{CloudError, CloudErrorKind, Error, Result};
 pub use events::{NoopObserver, SyncEvent, SyncObserver, TrafficStats};
 pub use hooks::{
     AppPolicy, CheckoutHooks, CheckoutPlan, CheckoutProgress, ConflictContext, ConflictDecision,
-    ConflictResolver, ContentMerger, MergeContent, MergeContext,
+    ConflictResolver, ContentMerger, MergeContent, MergeContext, SyncHooks,
 };
 #[cfg(feature = "lan")]
 pub use lan::{LanOptions, Manager as LanManager};
@@ -70,6 +70,7 @@ pub mod prelude {
     pub use crate::cloud::{CloudStore, PutCondition};
     pub use crate::error::{Error, Result};
     pub use crate::hash::ObjectId;
+    pub use crate::hooks::SyncHooks;
     pub use crate::model::{
         CheckIndex, CheckReport, ConflictDetail, ConflictSide, ConflictType, DeviceInfo, FileDelta,
         FileManifest, IndexDiff, PurgeStat, SnapshotCheck, SnapshotIndex, SnapshotLog,

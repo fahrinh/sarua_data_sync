@@ -55,6 +55,10 @@ pub struct MergeContext<'a> {
     pub local: &'a FileManifest,
     /// Cloud version.
     pub cloud: &'a FileManifest,
+    /// Local file content.
+    pub local_content: &'a [u8],
+    /// Cloud file content.
+    pub cloud_content: &'a [u8],
 }
 
 /// Outcome of a structured content merge.
@@ -116,6 +120,25 @@ impl ConflictDecision {
 pub trait ConflictResolver: Send + Sync {
     /// Resolves a conflict. Returning an error aborts the sync batch.
     async fn resolve(&self, context: &ConflictContext<'_>) -> Result<ConflictDecision>;
+}
+
+/// Application hooks used while applying and merging sync downloads.
+#[derive(Clone, Default)]
+pub struct SyncHooks {
+    /// Structured merger for both-changed files.
+    pub content_merger: Option<Arc<dyn ContentMerger>>,
+    /// Conflict override for paths that remain in conflict.
+    pub conflict_resolver: Option<Arc<dyn ConflictResolver>>,
+}
+
+impl std::fmt::Debug for SyncHooks {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SyncHooks")
+            .field("has_content_merger", &self.content_merger.is_some())
+            .field("has_conflict_resolver", &self.conflict_resolver.is_some())
+            .finish()
+    }
 }
 
 /// Progress of one file during checkout.

@@ -136,6 +136,9 @@ pub struct ConflictDetail {
     pub cloud: Option<FileManifest>,
     /// Winning side.
     pub winner: ConflictSide,
+    /// Optional resolver explanation.
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 impl ConflictDetail {

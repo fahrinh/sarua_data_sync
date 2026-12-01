@@ -21,7 +21,6 @@ use crate::hash::ObjectId;
 use crate::hooks::CheckoutHooks;
 use crate::model::{CheckReport, DeviceInfo, FileManifest, IndexDiff, PurgeStat, SnapshotIndex};
 use crate::options::RepoOptions;
-use crate::sync::{SyncOptions, SyncOutcome};
 
 use self::open::RepoInner;
 
@@ -318,10 +317,6 @@ impl Repository {
         tokio::task::spawn_blocking(move || operation(&inner))
             .await
             .map_err(join_error)?
-    }
-
-    pub(crate) async fn run_sync(&self, options: SyncOptions) -> Result<SyncOutcome> {
-        self.run(move |inner| inner.sync_sync(&options)).await
     }
 
     pub(crate) fn set_object_source_inner(
