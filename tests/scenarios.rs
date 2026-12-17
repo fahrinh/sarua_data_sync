@@ -1,0 +1,39 @@
+//! JSON-driven sync scenarios ported from dejavu's `sync_scenario_test.go`.
+//!
+//! Each case in `tests/scenarios/testdata/**/config.json` is declared here as
+//! its own `#[tokio::test]`; `every_json_case_has_exactly_one_test` keeps the
+//! declarations and the JSON in step.
+
+mod common;
+
+macro_rules! scenario_tests {
+    ($($test:ident => $group:literal / $case:literal;)*) => {
+        const DECLARED_CASES: &[(&str, &str)] = &[$(($group, $case)),*];
+
+        $(
+            #[tokio::test]
+            async fn $test() {
+                common::run_case($group, $case).await;
+            }
+        )*
+
+        #[test]
+        fn every_json_case_has_exactly_one_test() {
+            common::assert_declared_cases(DECLARED_CASES);
+        }
+    };
+}
+
+scenario_tests! {
+    basic_remote_update_applies_without_conflict => "basic" / "remote update applies without conflict";
+    basic_independent_edits_merge_without_conflict => "basic" / "independent edits merge without conflict";
+    basic_same_file_divergence_reports_conflict => "basic" / "same file divergence reports conflict";
+    basic_prefetched_same_file_divergence_reports_conflict => "basic" / "prefetched same file divergence reports conflict";
+    basic_cached_same_file_divergence_reports_conflict => "basic" / "cached same file divergence reports conflict";
+    basic_same_path_create_reports_conflict => "basic" / "same path create reports conflict";
+    basic_same_file_same_content_different_timestamp_merges => "basic" / "same file same content but different timestamp merges without conflict";
+    basic_same_path_create_same_content_different_timestamp_merges => "basic" / "same path create same content but different timestamp merges without conflict";
+    basic_remote_delete_applies_without_conflict => "basic" / "remote delete applies without conflict";
+    basic_remote_delete_vs_local_edit_reports_conflict => "basic" / "remote delete vs local edit reports conflict and keeps local change";
+    basic_same_file_same_content_same_timestamp_no_conflict => "basic" / "same file same content and same timestamp does not conflict";
+}

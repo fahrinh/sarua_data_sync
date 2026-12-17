@@ -91,6 +91,7 @@ base64 = { version = "0.22", optional = true }
 axum = "0.8"
 base64 = "0.22"
 proptest = "1"
+serde_json = "1"
 tower = "0.5"
 
 [lints.rust]
