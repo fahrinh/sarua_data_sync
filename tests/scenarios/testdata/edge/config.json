@@ -109,7 +109,6 @@
   },
   {
     "name": "stale local update does not replace unchanged cloud version",
-    "skip": "PLAN 7.2 rule 3 clock-skew tolerance is not implemented in src: the older local edit replaces the unchanged cloud version instead of being archived.",
     "seed": {
       "doc.txt": "base\n"
     },
@@ -124,7 +123,6 @@
   },
   {
     "name": "stale cloud update does not replace unchanged local version",
-    "skip": "PLAN 7.2 rule 3 clock-skew tolerance is not implemented in src: the older cloud edit replaces the unchanged local version instead of being archived.",
     "seed": {
       "doc.txt": "base\n"
     },
