@@ -9,7 +9,13 @@ targets = [
 
 [advisories]
 yanked = "deny"
-ignore = []
+ignore = [
+    # time 0.3.45: RFC 2822 parser stack exhaustion. The fix (0.3.47) requires
+    # Rust 1.88 and this project keeps MSRV 1.85 (PLAN decision 9.a). The only
+    # RFC 2822 parse is the WebDAV Last-Modified header, which is length-capped
+    # in parse_http_date to the advisory's recommended workaround.
+    "RUSTSEC-2026-0009",
+]
 
 [licenses]
 allow = [

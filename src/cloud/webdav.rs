@@ -1020,6 +1020,12 @@ fn percent_decode(value: &str) -> String {
 
 fn parse_http_date(value: &str) -> Option<i64> {
     use time::format_description::well_known::Rfc2822;
+    // HTTP dates are at most 29 bytes. Capping the input bounds the
+    // recursion depth in `time`'s RFC 2822 parser (RUSTSEC-2026-0009,
+    // fixed in time 0.3.47, which requires Rust 1.88 and would break MSRV 1.85).
+    if value.len() > 64 {
+        return None;
+    }
     let time = time::OffsetDateTime::parse(value, &Rfc2822).ok()?;
     Some(i64::try_from(time.unix_timestamp_nanos() / 1_000_000).unwrap_or(i64::MAX))
 }
