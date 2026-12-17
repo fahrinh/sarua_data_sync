@@ -45,4 +45,8 @@ scenario_tests! {
     edge_stale_local_update_does_not_replace_cloud => "edge" / "stale local update does not replace unchanged cloud version";
     edge_stale_cloud_update_does_not_replace_local => "edge" / "stale cloud update does not replace unchanged local version";
     edge_missing_cloud_latest_does_not_remove_local_files => "edge" / "missing cloud latest does not remove local files";
+
+    known_conflicts_sync_download_same_content_different_timestamp => "known-conflicts" / "sync download same content but different timestamp reports conflict";
+    known_conflicts_structured_merge_candidate => "known-conflicts" / "sync download structured content merge candidate reports conflict";
+    known_conflicts_structured_merge_with_merger => "known-conflicts" / "structured content merge candidate merges with a content merger";
 }
