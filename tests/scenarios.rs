@@ -36,4 +36,13 @@ scenario_tests! {
     basic_remote_delete_applies_without_conflict => "basic" / "remote delete applies without conflict";
     basic_remote_delete_vs_local_edit_reports_conflict => "basic" / "remote delete vs local edit reports conflict and keeps local change";
     basic_same_file_same_content_same_timestamp_no_conflict => "basic" / "same file same content and same timestamp does not conflict";
+
+    edge_local_delete_vs_remote_edit_reports_conflict => "edge" / "local delete vs remote edit reports conflict";
+    edge_both_clients_delete_same_file => "edge" / "both clients delete same file";
+    edge_rename_is_remove_plus_create => "edge" / "rename is remove plus create";
+    edge_three_clients_converge => "edge" / "three clients converge after independent edits";
+    edge_older_local_edit_vs_newer_cloud_edit => "edge" / "older local edit vs newer cloud edit reports conflict and keeps cloud edit";
+    edge_stale_local_update_does_not_replace_cloud => "edge" / "stale local update does not replace unchanged cloud version";
+    edge_stale_cloud_update_does_not_replace_local => "edge" / "stale cloud update does not replace unchanged local version";
+    edge_missing_cloud_latest_does_not_remove_local_files => "edge" / "missing cloud latest does not remove local files";
 }
