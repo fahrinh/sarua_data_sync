@@ -822,6 +822,8 @@ struct PathDecision {
     cloud: Option<FileManifest>,
     winner: Option<FileManifest>,
     loser: Option<FileManifest>,
+    /// Version archived to history without becoming a conflict copy.
+    history_only: Option<FileManifest>,
     winner_side: ConflictSide,
     conflict_type: Option<ConflictType>,
     archive_loser: bool,
@@ -833,6 +835,12 @@ struct SyncAssetState {
     asset: Option<(AssetRuntime, AssetStateV1)>,
     dirty: bool,
 }
+
+/// Tolerated clock skew between devices, in milliseconds. When the side
+/// that content-changed is older than the unchanged side by more than this,
+/// merge treats the older timestamp as skewed and keeps the unchanged side,
+/// archiving the changed version to history (PLAN 7.2 rule 3).
+const CLOCK_SKEW_TOLERANCE_MS: i64 = 7 * 60 * 1000;
 
 fn classify_decisions(
     base_files: &[Arc<FileManifest>],
@@ -872,6 +880,7 @@ fn classify_decisions(
             cloud: cloud_file.cloned(),
             winner: None,
             loser: None,
+            history_only: None,
             winner_side: ConflictSide::Local,
             conflict_type: None,
             archive_loser: true,
@@ -909,10 +918,35 @@ fn classify_decisions(
                         decision.winner = Some(local_file.clone());
                     }
                 } else if !local_delta.content_changed() {
-                    decision.winner = Some(cloud_file.clone());
-                    decision.winner_side = ConflictSide::Cloud;
+                    // Rule 3: only the cloud side changed, so it wins unless
+                    // its timestamp is older than the local side by more than
+                    // the tolerated clock skew.
+                    if cloud_file
+                        .updated_ms
+                        .saturating_add(CLOCK_SKEW_TOLERANCE_MS)
+                        < local_file.updated_ms
+                    {
+                        decision.winner = Some(local_file.clone());
+                        decision.history_only = Some(cloud_file.clone());
+                    } else {
+                        decision.winner = Some(cloud_file.clone());
+                        decision.winner_side = ConflictSide::Cloud;
+                    }
                 } else if !cloud_delta.content_changed() {
-                    decision.winner = Some(local_file.clone());
+                    // Rule 3 mirrored: only the local side changed, so it wins
+                    // unless it is older than the cloud side by more than the
+                    // tolerated clock skew.
+                    if local_file
+                        .updated_ms
+                        .saturating_add(CLOCK_SKEW_TOLERANCE_MS)
+                        < cloud_file.updated_ms
+                    {
+                        decision.winner = Some(cloud_file.clone());
+                        decision.winner_side = ConflictSide::Cloud;
+                        decision.history_only = Some(local_file.clone());
+                    } else {
+                        decision.winner = Some(local_file.clone());
+                    }
                 } else {
                     decision.conflict_type = Some(ConflictType::LocalUpsertCloudUpsert);
                     if cloud_file.updated_ms > local_file.updated_ms {
@@ -974,6 +1008,12 @@ fn finalize_decisions(decisions: Vec<PathDecision>) -> MergePlan {
                 if history_keys.insert(loser.path.clone()) {
                     plan.history_files.push(loser.clone());
                 }
+            }
+        }
+
+        if let Some(history_only) = &decision.history_only {
+            if history_keys.insert(history_only.path.clone()) {
+                plan.history_files.push(history_only.clone());
             }
         }
 
