@@ -49,4 +49,16 @@ scenario_tests! {
     known_conflicts_sync_download_same_content_different_timestamp => "known-conflicts" / "sync download same content but different timestamp reports conflict";
     known_conflicts_structured_merge_candidate => "known-conflicts" / "sync download structured content merge candidate reports conflict";
     known_conflicts_structured_merge_with_merger => "known-conflicts" / "structured content merge candidate merges with a content merger";
+
+    sync_download_noops_when_current => "sync-download" / "sync download noops when already current";
+    sync_download_applies_remote_create => "sync-download" / "sync download applies remote create";
+    sync_download_applies_remote_update => "sync-download" / "sync download applies remote update";
+    sync_download_applies_remote_delete => "sync-download" / "sync download applies remote delete";
+    sync_download_applies_remote_rename => "sync-download" / "sync download applies remote rename";
+    sync_download_remote_update_preserves_local_edit => "sync-download" / "sync download remote update preserves independent local edit";
+    sync_download_remote_delete_preserves_local_edit => "sync-download" / "sync download remote delete preserves independent local edit";
+    sync_download_remote_update_conflicts_with_local_update => "sync-download" / "sync download remote update conflicts with local update";
+    sync_download_remote_delete_conflicts_with_local_update => "sync-download" / "sync download remote delete conflicts with local update";
+    sync_download_remote_update_restores_over_local_delete => "sync-download" / "sync download remote update restores over local delete";
+    sync_download_remote_create_conflicts_with_local_create => "sync-download" / "sync download remote create conflicts with local create at same path";
 }
