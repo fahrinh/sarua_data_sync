@@ -1,3 +1,7 @@
 /target
 /.agents/
 /TASK.md
+/fuzz/target/
+/fuzz/corpus/
+/fuzz/artifacts/
+/fuzz/Cargo.lock
