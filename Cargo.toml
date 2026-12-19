@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.85"
 license = "AGPL-3.0-only"
 description = "Clean-slate, content-addressed data snapshot and sync library for Sarua"
+repository = "https://github.com/fahrinh/sarua_data_sync"
 keywords = ["sync", "snapshot", "deduplication", "backup"]
 categories = ["filesystem", "database"]
 
