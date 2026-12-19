@@ -430,10 +430,10 @@ pub(crate) async fn start_server(
     let app = router(state);
     let handle = tokio::spawn(async move {
         let service = app.into_make_service_with_connect_info::<SocketAddr>();
-        if let Err(error) = axum_server::from_tcp_rustls(std_listener, tls)
-            .serve(service)
-            .await
-        {
+        let Ok(server) = axum_server::from_tcp_rustls(std_listener, tls) else {
+            return;
+        };
+        if let Err(error) = server.serve(service).await {
             // The manager stops the task during shutdown; no further reporting
             // channel is available here.
             let _ = error;
